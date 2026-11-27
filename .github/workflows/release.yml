@@ -117,23 +117,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
-          cargo install --locked cargo-zigbuild || true
-          if ! command -v zig >/dev/null 2>&1; then
-            pipx install ziglang || pip install ziglang || true
-          fi
 
       - name: Build release binary
         shell: bash
-        run: |
-          if [[ "${{ matrix.use_cross }}" == "true" ]]; then
-            if command -v cargo-zigbuild >/dev/null 2>&1 && command -v zig >/dev/null 2>&1; then
-              cargo zigbuild --release --bin agy-line --target ${{ matrix.target }} --locked
-            else
-              cargo build --release --bin agy-line --target ${{ matrix.target }} --locked
-            fi
-          else
-            cargo build --release --bin agy-line --target ${{ matrix.target }} --locked
-          fi
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_musl: aarch64-linux-gnu-ar
+        run: cargo build --release --bin agy-line --target ${{ matrix.target }} --locked
 
       - name: Package release archive
         shell: bash
