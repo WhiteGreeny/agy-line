@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 
-const SKILL_MD: &str = include_str!("../../assets/SKILL.md");
+const SKILL_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/SKILL.md"));
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SkillManifest {

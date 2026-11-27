@@ -48,7 +48,7 @@ jobs:
         run: |
           cargo package -p agy-line-core --locked --allow-dirty
           # Verify agy-line has no external relative paths escaping crate root
-          if grep -rnE '\.\./\.\.|include_str!\("\.\./\.\./\.\.' crates/agy-line/src crates/agy-line/Cargo.toml; then
+          if grep -rnE 'include_(str|bytes)!.*\.\.' crates/agy-line/src || grep -rnE '\.\./\.\.' crates/agy-line/Cargo.toml; then
             echo "ERROR: agy-line references files outside its crate root"
             exit 1
           fi
