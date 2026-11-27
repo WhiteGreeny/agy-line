@@ -60,7 +60,14 @@ jobs:
           cargo check -p agy-line-core --target wasm32-unknown-unknown --locked
           cargo test --workspace --locked
           cargo package -p agy-line-core --locked --allow-dirty
-          cargo package -p agy-line --no-verify --locked --allow-dirty
+          if grep -rnE 'include_(str|bytes)!.*\.\.' crates/agy-line/src || grep -rnE '\.\./\.\.' crates/agy-line/Cargo.toml; then
+            echo "ERROR: agy-line references files outside its crate root"
+            exit 1
+          fi
+          VER="${{ steps.meta.outputs.version }}"
+          if cargo search agy-line-core --limit 1 | grep -qE "^agy-line-core = \"${VER}\""; then
+            cargo package -p agy-line --no-verify --locked --allow-dirty
+          fi
 
   build:
     name: Build (${{ matrix.target }})
@@ -183,6 +190,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
+          prerelease: ${{ contains(needs.verify.outputs.tag, '-') }}
           body_path: release-notes.md
           files: artifacts/*
 

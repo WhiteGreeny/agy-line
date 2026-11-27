@@ -52,8 +52,9 @@ jobs:
             echo "ERROR: agy-line references files outside its crate root"
             exit 1
           fi
-          # Once agy-line-core is published to crates.io, verify full agy-line package generation
-          if cargo search agy-line-core --limit 1 | grep -q '^agy-line-core = '; then
+          # Once this exact agy-line-core version is published to crates.io, verify full agy-line package generation
+          VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          if cargo search agy-line-core --limit 1 | grep -qE "^agy-line-core = \"${VER}\""; then
             cargo package -p agy-line --no-verify --locked --allow-dirty
           fi
 
