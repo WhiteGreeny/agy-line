@@ -175,14 +175,18 @@ fn is_agy_line_exe_path(raw_path: &str, windows_rules: bool) -> bool {
     if raw_path.trim().is_empty() {
         return false;
     }
-    let p = Path::new(raw_path);
-    let Some(file_name) = p.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
     if windows_rules {
+        // Parse Windows separators explicitly so cross-platform unit tests on Unix
+        // extract the basename accurately even though std::path::Path only splits on '/'.
+        let Some(file_name) = raw_path.rsplit(['\\', '/']).next() else {
+            return false;
+        };
         let lower = file_name.to_ascii_lowercase();
         lower == "agy-line.exe" || lower == "agy-line"
     } else {
+        let Some(file_name) = raw_path.rsplit('/').next() else {
+            return false;
+        };
         file_name == "agy-line"
     }
 }

@@ -213,14 +213,15 @@ pub fn collect_transcript(raw: &RawPayload, paths: &AgyPaths) -> Option<Transcri
 }
 
 fn fingerprint_matches(c: &TranscriptCursor, fp: &FileFingerprint) -> bool {
-    if c.dev != 0 && fp.dev != 0 && (c.dev != fp.dev || c.ino != fp.ino) {
-        return false;
-    }
+    let dev_ino_ok = !(c.dev != 0 && fp.dev != 0 && (c.dev != fp.dev || c.ino != fp.ino));
     #[cfg(windows)]
-    if c.ctime_ns != 0 && fp.ctime_ns != 0 && c.ctime_ns != fp.ctime_ns {
-        return false;
+    {
+        dev_ino_ok && !(c.ctime_ns != 0 && fp.ctime_ns != 0 && c.ctime_ns != fp.ctime_ns)
     }
-    true
+    #[cfg(not(windows))]
+    {
+        dev_ino_ok
+    }
 }
 
 /// Pre-filters byte line via `memchr::memmem` and skips oversized non-relevant `GENERIC` payloads.

@@ -115,7 +115,8 @@ jobs:
           mkdir -p "$HOME/.gemini/antigravity-cli"
 
           "$BIN" preview --style powerline >/dev/null
-          "$BIN" preview --style unicode | grep -q "│"
+          UNI_OUT=$("$BIN" preview --style unicode)
+          grep -Fq "│" <<<"$UNI_OUT"
           "$BIN" preview --plain >/dev/null
           "$BIN" init --preset default
           "$BIN" config set '{"style":"unicode","pricing":{"models":{"custom-model":{"inputPerMillion":2.0,"outputPerMillion":8.0}}}}'
