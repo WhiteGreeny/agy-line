@@ -1,0 +1,212 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Pre-Release Verification Gate
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches Cargo.toml and CHANGELOG.md
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          CARGO_VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          if [[ "$VER" != "$CARGO_VER" ]]; then
+            echo "ERROR: Tag version ($VER) does not match Cargo.toml ($CARGO_VER)"
+            exit 1
+          fi
+          if ! grep -q "## \[$VER\]" CHANGELOG.md; then
+            echo "ERROR: CHANGELOG.md missing section for [$VER]"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run full lint, tests, and package verification
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo check -p agy-line-core --target wasm32-unknown-unknown --locked
+          cargo test --workspace --locked
+          cargo package -p agy-line-core --locked --allow-dirty
+          cargo package -p agy-line --no-verify --locked --allow-dirty
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            use_cross: true
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            archive: tar.gz
+            use_cross: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            use_cross: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            use_cross: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            use_cross: false
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            use_cross: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl tools on Linux
+        if: matrix.use_cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+          cargo install --locked cargo-zigbuild || true
+          if ! command -v zig >/dev/null 2>&1; then
+            pipx install ziglang || pip install ziglang || true
+          fi
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          if [[ "${{ matrix.use_cross }}" == "true" ]]; then
+            if command -v cargo-zigbuild >/dev/null 2>&1 && command -v zig >/dev/null 2>&1; then
+              cargo zigbuild --release --bin agy-line --target ${{ matrix.target }} --locked
+            else
+              cargo build --release --bin agy-line --target ${{ matrix.target }} --locked
+            fi
+          else
+            cargo build --release --bin agy-line --target ${{ matrix.target }} --locked
+          fi
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          TAG="${{ needs.verify.outputs.tag }}"
+          STAGE="$RUNNER_TEMP/stage"
+          mkdir -p "$STAGE"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp "target/${{ matrix.target }}/release/agy-line.exe" "$STAGE/"
+          else
+            cp "target/${{ matrix.target }}/release/agy-line" "$STAGE/"
+          fi
+          cp LICENSE README.md "$STAGE/"
+          mkdir -p dist
+          if [[ "${{ matrix.archive }}" == "zip" ]]; then
+            7z a "dist/agy-line-${TAG}-${{ matrix.target }}.zip" "$STAGE/*"
+          else
+            tar -czf "dist/agy-line-${TAG}-${{ matrix.target }}.tar.gz" -C "$STAGE" .
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    name: Create GitHub Release
+    needs: [verify, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and extract release notes
+        run: |
+          cd artifacts
+          sha256sum agy-line-* > SHA256SUMS
+          cd ..
+          VER="${{ needs.verify.outputs.version }}"
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          body_path: release-notes.md
+          files: artifacts/*
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [verify, release]
+    if: ${{ !contains(needs.verify.outputs.tag, '-') && vars.ENABLE_CRATES_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish agy-line-core
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p agy-line-core --locked
+
+      - name: Wait for crates.io index propagation
+        run: sleep 30
+
+      - name: Publish agy-line
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p agy-line --locked

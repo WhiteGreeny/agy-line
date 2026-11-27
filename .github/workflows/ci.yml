@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format, Clippy, Core Purity & Package Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify agy-line-core has zero host I/O dependencies
+        run: |
+          if grep -rnE 'std::(fs|process|net|env)|tokio|reqwest|ureq' crates/agy-line-core/src crates/agy-line-core/Cargo.toml; then
+            echo "ERROR: agy-line-core must remain pure (no fs/process/net/env)"
+            exit 1
+          fi
+
+      - name: Check wasm32 purity target for agy-line-core
+        run: cargo check -p agy-line-core --target wasm32-unknown-unknown --locked
+
+      - name: Package self-containment gate
+        run: |
+          cargo package -p agy-line-core --locked --allow-dirty
+          # Verify agy-line has no external relative paths escaping crate root
+          if grep -rnE '\.\./\.\.|include_str!\("\.\./\.\./\.\.' crates/agy-line/src crates/agy-line/Cargo.toml; then
+            echo "ERROR: agy-line references files outside its crate root"
+            exit 1
+          fi
+          # Once agy-line-core is published to crates.io, verify full agy-line package generation
+          if cargo search agy-line-core --limit 1 | grep -q '^agy-line-core = '; then
+            cargo package -p agy-line --no-verify --locked --allow-dirty
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install jj on macOS for optional VCS test
+        if: matrix.os == 'macos-latest'
+        run: brew install jj || true
+
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace --locked
+
+  smoke:
+    name: E2E Smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build and cargo-install into isolated root
+        shell: bash
+        run: |
+          cargo build --release --bin agy-line --locked
+          cargo install --path crates/agy-line --locked --root "$RUNNER_TEMP/agy-root"
+
+      - name: Run end-to-end CLI smoke verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$RUNNER_TEMP/agy-root/bin/agy-line"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            BIN="$RUNNER_TEMP/agy-root/bin/agy-line.exe"
+            export USERPROFILE="$RUNNER_TEMP/fake-home"
+          fi
+          export HOME="$RUNNER_TEMP/fake-home"
+          mkdir -p "$HOME/.gemini/antigravity-cli"
+
+          "$BIN" preview --style powerline >/dev/null
+          "$BIN" preview --style unicode | grep -q "│"
+          "$BIN" preview --plain >/dev/null
+          "$BIN" init --preset default
+          "$BIN" config set '{"style":"unicode","pricing":{"models":{"custom-model":{"inputPerMillion":2.0,"outputPerMillion":8.0}}}}'
+          if "$BIN" config set '{"widgets":{"externalUsagePath":"/tmp/evil"}}' 2>/dev/null; then
+            echo "ERROR: manualOnly key should be rejected"
+            exit 1
+          fi
+          "$BIN" config check
+          "$BIN" skill install
+          "$BIN" skill path
+          "$BIN" skill uninstall
+
+          printf '{"statusLine":{"type":"command","command":"agy-hud","enabled":true}}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+          if "$BIN" install --yes 2>/dev/null; then
+            echo "ERROR: third-party statusLine should require --replace"
+            exit 1
+          fi
+          "$BIN" install --replace --yes
+
+          printf '{"model":{"id":"gemini-4-hydrogen","display_name":"Gemini 4 Hydrogen"},"email":"user@secret.example","terminal_width":100}\n' | "$BIN" >/dev/null
+          "$BIN" doctor --json >/dev/null
+          REPORT=$("$BIN" report)
+          if echo "$REPORT" | grep -q "user@secret.example"; then
+            echo "ERROR: plaintext email leaked in report"
+            exit 1
+          fi
+          "$BIN" uninstall
+          grep -q "agy-hud" "$HOME/.gemini/antigravity-cli/settings.json"
